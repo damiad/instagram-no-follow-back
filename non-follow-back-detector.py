@@ -53,6 +53,38 @@ def extract_username(entry):
             return username
     return None
 
+def get_label_value(item, label):
+    """Read a value from a label_values list by its label name."""
+    for label_value in item.get('label_values', []) or []:
+        if str(label_value.get('label', '')).lower() == label:
+            return label_value.get('value')
+    return None
+
+def extract_user_entries(item):
+    """
+    Extract (username, timestamp) pairs from an export item.
+
+    Entries appear either as `string_list_data` (followers/following) or as
+    `label_values` with an item-level timestamp (pending follow requests).
+    """
+    entries = []
+
+    for entry in item.get('string_list_data', []) or []:
+        username = extract_username(entry)
+        if username:
+            entries.append((username, entry.get('timestamp') or item.get('timestamp') or 0))
+
+    if not entries:
+        username = (
+            username_from_string(get_label_value(item, 'username'))
+            or username_from_string(get_label_value(item, 'url'))
+            or username_from_string(item.get('title'))
+        )
+        if username:
+            entries.append((username, item.get('timestamp') or 0))
+
+    return entries
+
 def profile_url(username):
     """Build an Instagram profile URL using the /_u/ path."""
     return f"https://www.instagram.com/_u/{username}"
@@ -85,10 +117,8 @@ def get_user_data_from_file(file_path):
             data_list = get_relationship_list(data)
 
             for item in data_list:
-                for entry in item.get("string_list_data", []):
-                    username = extract_username(entry)
-                    if username:
-                        user_data[username] = entry.get("timestamp", 0)
+                for username, timestamp in extract_user_entries(item):
+                    user_data[username] = timestamp
     except FileNotFoundError:
         print(f"Warning: File not found at {file_path}. Skipping.")
     except json.JSONDecodeError:

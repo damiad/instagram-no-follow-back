@@ -364,6 +364,34 @@
                 return null;
             }
 
+            function getLabelValue(item, label) {
+                if (!Array.isArray(item?.label_values)) return null;
+                const match = item.label_values.find(lv => String(lv?.label).toLowerCase() === label);
+                return match?.value || null;
+            }
+
+            // Entries appear either as `string_list_data` (followers/following) or as
+            // `label_values` with an item-level timestamp (pending follow requests).
+            function extractUserEntries(item) {
+                const entries = [];
+
+                if (Array.isArray(item?.string_list_data)) {
+                    for (const entry of item.string_list_data) {
+                        const username = extractUsername(entry);
+                        if (username) entries.push({ username, timestamp: entry.timestamp || item.timestamp || 0 });
+                    }
+                }
+
+                if (entries.length === 0) {
+                    const username = usernameFromString(getLabelValue(item, 'username')) ||
+                        usernameFromString(getLabelValue(item, 'url')) ||
+                        usernameFromString(item?.title);
+                    if (username) entries.push({ username, timestamp: item?.timestamp || 0 });
+                }
+
+                return entries;
+            }
+
             function getUserData(jsonData, filePath) {
                 const userData = {};
                 const dataList = getRelationshipList(jsonData);
@@ -372,11 +400,8 @@
                 }
 
                 for (const item of dataList) {
-                    if (item?.string_list_data) {
-                        for (const entry of item.string_list_data) {
-                            const username = extractUsername(entry);
-                            if (username) userData[username] = entry.timestamp || 0;
-                        }
+                    for (const { username, timestamp } of extractUserEntries(item)) {
+                        userData[username] = timestamp;
                     }
                 }
                 return userData;
@@ -390,11 +415,8 @@
                 }
 
                 for (const item of dataList) {
-                    if (item?.string_list_data) {
-                        for (const entry of item.string_list_data) {
-                            const username = extractUsername(entry);
-                            if (username) usernames.add(username);
-                        }
+                    for (const { username } of extractUserEntries(item)) {
+                        usernames.add(username);
                     }
                 }
                 return usernames;
@@ -510,8 +532,14 @@
                             throw new Error("Could not find `pending_follow_requests.json` inside `connections/followers_and_following`. Make sure it's included in your data export.");
                         }
 
-                        const pendingData = getUserData(parseJsonData(fileContents.get(pendingFilePath), pendingFilePath), pendingFilePath);
-                        
+                        const pendingJson = parseJsonData(fileContents.get(pendingFilePath), pendingFilePath);
+                        const pendingData = getUserData(pendingJson, pendingFilePath);
+                        const pendingItemCount = (getRelationshipList(pendingJson) || []).length;
+
+                        if (pendingItemCount > 0 && Object.keys(pendingData).length === 0) {
+                            throw new Error(`Found ${pendingItemCount} entries in \`pending_follow_requests.json\` but could not read any usernames from them. Please open an issue with your file's structure.`);
+                        }
+
                         processedData = Object.entries(pendingData)
                             .map(([username, timestamp]) => ({ username, timestamp }))
                             .sort((a, b) => a.timestamp - b.timestamp);
