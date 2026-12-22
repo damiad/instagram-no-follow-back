@@ -1,3 +1,6 @@
 .DS_Store
 followers_and_following/
 connections/
+unfollow_state.json
+.playwright-profile/
+__pycache__/
