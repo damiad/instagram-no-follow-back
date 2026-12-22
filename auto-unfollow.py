@@ -1,19 +1,33 @@
+#!/usr/bin/env -S uv run
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "playwright>=1.45.0",
+# ]
+# ///
 import argparse
 import glob
 import importlib.util
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
 DEFAULT_MIN_BATCH = 24
 DEFAULT_MAX_BATCH = 51
-DEFAULT_MIN_DELAY = 18.0
-DEFAULT_MAX_DELAY = 45.0
-DEFAULT_STATE_FILE = "unfollow_state.json"
-DEFAULT_PROFILE_DIR = ".playwright-profile"
+DEFAULT_MIN_DELAY = 1.5
+DEFAULT_MAX_DELAY = 3.5
+SKIPPED_MIN_DELAY = 0.8
+SKIPPED_MAX_DELAY = 1.5
+DEFAULT_STATE_FILE = os.path.join(SCRIPT_DIR, "unfollow_state.json")
+DEFAULT_PROFILE_DIR = os.path.join(SCRIPT_DIR, ".playwright-profile")
+INSTAGRAM_URL = "https://www.instagram.com/"
+LOGIN_TIMEOUT_SECONDS = 600
 
 RATE_LIMIT_PHRASES = (
     "try again later",
@@ -40,29 +54,7 @@ def load_detector_module():
 
 
 def load_non_followers(detector, export_dir=None):
-    path = export_dir or detector.find_export_directory()
-    if not path or not os.path.isdir(path):
-        raise FileNotFoundError(
-            "Could not find Instagram export directory. "
-            "Place `connections/followers_and_following/` in this folder or pass --export-dir."
-        )
-
-    following_files = sorted(glob.glob(os.path.join(path, "following*.json")))
-    follower_files = sorted(glob.glob(os.path.join(path, "followers_*.json")))
-
-    if not following_files:
-        raise FileNotFoundError(f"No following*.json found in '{path}'.")
-    if not follower_files:
-        raise FileNotFoundError(f"No followers_*.json found in '{path}'.")
-
-    following_data = {}
-    for f in following_files:
-        following_data.update(detector.get_user_data_from_file(f))
-
-    followers = set()
-    for f in follower_files:
-        followers.update(detector.get_user_data_from_file(f).keys())
-
+    path, following_data, followers = detector.load_export_data(export_dir)
     non_followers = [
         (username, following_data[username])
         for username in (following_data.keys() - followers)
@@ -117,9 +109,35 @@ def check_for_fatal_state(page, response=None):
             raise FatalStopError(f"Instagram block/rate-limit detected: '{phrase}'")
 
 
+def is_connection_error(error):
+    text = str(error)
+    return "net::ERR_" in text or ("Page.goto" in text and "Timeout" in text)
+
+
+def wait_until_visible(locator, timeout=10000):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    try:
+        locator.first.wait_for(state="visible", timeout=timeout)
+    except PlaywrightTimeoutError:
+        pass  # The caller checks what is on the page and reports the problem.
+
+
 def unfollow_user(page, username, profile_url):
-    response = page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
-    time.sleep(random.uniform(2.0, 4.0))
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        response = page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
+    except PlaywrightError as e:
+        if is_connection_error(e):
+            raise FatalStopError("Lost connection to Instagram. Check your internet and run again.") from e
+        raise
+    wait_until_visible(
+        page.locator('header button:has-text("Follow"), main button:has-text("Follow"), '
+                     'header button:has-text("Requested"), main button:has-text("Requested")')
+        .or_(page.get_by_text("page isn't available"))
+    )
+    time.sleep(random.uniform(0.5, 1.0))
     check_for_fatal_state(page, response)
 
     body_text = page.locator("body").inner_text(timeout=5000).lower()
@@ -141,7 +159,7 @@ def unfollow_user(page, username, profile_url):
         raise RuntimeError("Could not find 'Following' button on profile.")
 
     following_btn.click(timeout=10000)
-    time.sleep(random.uniform(1.0, 2.2))
+    time.sleep(random.uniform(0.3, 0.6))
 
     # Confirm in the modal dialog
     confirm_btn = page.locator(
@@ -150,25 +168,52 @@ def unfollow_user(page, username, profile_url):
         'button:has-text("Unfollow")'
     ).first
 
+    wait_until_visible(confirm_btn, timeout=5000)
     if confirm_btn.count() == 0:
         raise RuntimeError("Could not find 'Unfollow' confirmation button.")
 
     confirm_btn.click(timeout=10000)
-    time.sleep(random.uniform(1.5, 3.0))
+    time.sleep(random.uniform(0.4, 0.8))
     check_for_fatal_state(page)
     return "unfollowed", None
 
 
+def open_instagram(page, attempts=3):
+    from playwright.sync_api import Error as PlaywrightError
+
+    for attempt in range(1, attempts + 1):
+        try:
+            page.goto(INSTAGRAM_URL, wait_until="domcontentloaded", timeout=30000)
+            return
+        except PlaywrightError as e:
+            if not is_connection_error(e):
+                raise
+            print(f"Instagram did not load (try {attempt}/{attempts}).")
+            if attempt < attempts:
+                time.sleep(5)
+    raise FatalStopError("Instagram did not load. Check your internet and run again.")
+
+
+def is_logged_in(page):
+    # Instagram sets this cookie only after a full login, whatever the login form looks like.
+    return any(c["name"] == "sessionid" and c["value"] for c in page.context.cookies(INSTAGRAM_URL))
+
+
 def ensure_logged_in(page):
-    page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=30000)
-    time.sleep(2.5)
-    if "/accounts/login" in page.url.lower() or page.locator('input[name="username"]').count() > 0:
-        print("\nNot logged in yet. Log into Instagram in the browser window, then press Enter here...")
-        input()
-        page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=30000)
-        time.sleep(2.0)
-        if "/accounts/login" in page.url.lower():
-            raise FatalStopError("Still not logged in after waiting.")
+    open_instagram(page)
+    if not is_logged_in(page):
+        print("\nNot logged in yet. Log into Instagram in the browser window.")
+        print("The script continues by itself after you log in (waiting up to 10 minutes)...")
+        deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
+        while not is_logged_in(page):
+            if time.monotonic() > deadline:
+                raise FatalStopError("Still not logged in after 10 minutes.")
+            page.wait_for_timeout(1000)
+        print("Logged in.")
+        page.wait_for_timeout(3000)
+        open_instagram(page)
+    page.wait_for_timeout(2000)
+    check_for_fatal_state(page)
 
 
 def parse_args(argv=None):
@@ -190,6 +235,7 @@ def parse_args(argv=None):
         help="Continue on per-profile errors (default: true). Rate limits always stop.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview the next batch without opening a browser.")
+    parser.add_argument("--show-browser", action="store_true", help="Show the Chrome window while running (hidden by default).")
     parser.add_argument("--reset", action="store_true", help="Reset saved cursor state before running.")
     return parser.parse_args(argv)
 
@@ -237,34 +283,72 @@ def main(argv=None):
         return 0
 
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
         print("Error: Playwright is not installed.")
-        print("Run: pip install -r requirements.txt && playwright install chromium")
+        print("Run with uv: uv run auto-unfollow.py")
         return 1
 
     run_unfollowed = 0
     run_skipped = 0
     run_failed = 0
 
+    def launch_browser(p, headless=True):
+        kwargs = {
+            "user_data_dir": os.path.abspath(args.profile_dir),
+            "headless": headless,
+            "viewport": {"width": 1280, "height": 900},
+            "args": ["--hide-crash-restore-bubble"],
+        }
+        if headless:
+            # Use full Chromium: the default headless shell wipes cookies saved by the visible browser.
+            kwargs["channel"] = "chromium"
+        try:
+            return p.chromium.launch_persistent_context(**kwargs)
+        except PlaywrightError as e:
+            if "Executable doesn't exist" not in str(e):
+                raise
+            print("Chromium not found. Installing it now...")
+            subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                check=True,
+            )
+            return p.chromium.launch_persistent_context(**kwargs)
+
+    headless = not args.show_browser
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=os.path.abspath(args.profile_dir),
-            headless=False,
-            viewport={"width": 1280, "height": 900},
-        )
+        context = launch_browser(p, headless=headless)
         page = context.pages[0] if context.pages else context.new_page()
 
         try:
-            ensure_logged_in(page)
+            try:
+                open_instagram(page)
+                if not is_logged_in(page):
+                    if headless:
+                        context.close()
+                        context = launch_browser(p, headless=False)
+                        page = context.pages[0] if context.pages else context.new_page()
+                    ensure_logged_in(page)
+                    if headless:
+                        context.close()
+                        context = launch_browser(p, headless=True)
+                        page = context.pages[0] if context.pages else context.new_page()
+                        open_instagram(page)
+                page.wait_for_timeout(2000)
+                check_for_fatal_state(page)
+            except FatalStopError as e:
+                print(f"\nSTOPPING SAFELY: {e}")
+                return 2
 
             for idx, (username, _ts) in enumerate(batch, start=start_cursor):
                 url = detector.profile_url(username)
                 print(f"[{idx + 1}/{total}] {username} ({url}) ... ", end="", flush=True)
 
+                did_unfollow = False
                 try:
                     status, reason = unfollow_user(page, username, url)
                     if status == "unfollowed":
+                        did_unfollow = True
                         state["unfollowed"].append(username)
                         run_unfollowed += 1
                         print("unfollowed")
@@ -292,7 +376,10 @@ def main(argv=None):
                 save_state(args.state_file, state)
 
                 if idx + 1 < end_cursor:
-                    delay = random.uniform(args.min_delay, args.max_delay)
+                    if did_unfollow:
+                        delay = random.uniform(args.min_delay, args.max_delay)
+                    else:
+                        delay = random.uniform(SKIPPED_MIN_DELAY, SKIPPED_MAX_DELAY)
                     print(f"  waiting {delay:.1f}s...")
                     time.sleep(delay)
         except KeyboardInterrupt:

@@ -71,14 +71,11 @@ For users who prefer a command-line interface, the original Python script is sti
 Gradually unfollows your oldest non-followers in random batches of **24–51**, saving your cursor in `unfollow_state.json` so each run picks up where the last one stopped.
 
 ```bash
-pip install -r requirements.txt
-playwright install chromium
-
 # Preview the next batch first
-python3 auto-unfollow.py --dry-run
+uv run auto-unfollow.py --dry-run
 
-# Run (logs in once in the browser window, then resumes automatically on future runs)
-python3 auto-unfollow.py
+# Run (installs Playwright & Chromium automatically on first run, logs in once, then resumes automatically)
+uv run auto-unfollow.py
 ```
 
 Useful flags: `--min-batch 24 --max-batch 51`, `--count 30`, `--no-continue-on-error`, `--reset`.

@@ -4,6 +4,7 @@ import time
 import glob
 import os
 import re
+import zipfile
 
 # Config:
 # Number of oldest non-followers to skip from opening in tabs
@@ -13,16 +14,52 @@ skip_oldest_followers = 0
 max_tabs_to_open = 37
 # End Config
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
 EXPORT_PATHS = [
-    'connections/followers_and_following',
-    'followers_and_following',
+    os.path.join(SCRIPT_DIR, 'connections/followers_and_following'),
+    os.path.join(SCRIPT_DIR, 'followers_and_following'),
 ]
 
+def _zip_has_export_files(zip_path):
+    """Return True if zip_path contains Instagram following and follower JSON files."""
+    try:
+        with zipfile.ZipFile(zip_path, 'r') as zf:
+            names = zf.namelist()
+            has_following = any(re.search(r'(?:^|/)following[^/]*\.json$', n) for n in names)
+            has_followers = any(re.search(r'(?:^|/)followers_[^/]*\.json$', n) for n in names)
+            return has_following and has_followers
+    except (zipfile.BadZipFile, OSError):
+        return False
+
 def find_export_directory():
-    """Find the followers_and_following directory in old or new export layouts."""
+    """Find the Instagram export directory or .zip in the script folder or its parent (..)."""
     for export_path in EXPORT_PATHS:
         if os.path.isdir(export_path):
             return export_path
+
+    parent_dir = os.path.dirname(SCRIPT_DIR)
+    search_dirs = (SCRIPT_DIR, parent_dir)
+
+    # Check for instagram-*.zip in script dir and its parent, newest first
+    zip_candidates = []
+    for search_dir in search_dirs:
+        zip_candidates.extend(glob.glob(os.path.join(search_dir, 'instagram-*.zip')))
+    zip_candidates.sort(key=os.path.getmtime, reverse=True)
+    for zip_path in zip_candidates:
+        if _zip_has_export_files(zip_path):
+            return zip_path
+
+    # Fallback: unzipped instagram-* folders in script dir or its parent
+    for search_dir in search_dirs:
+        for folder in sorted(glob.glob(os.path.join(search_dir, 'instagram-*')), key=os.path.getmtime, reverse=True):
+            if not os.path.isdir(folder):
+                continue
+            for rel in ('connections/followers_and_following', 'followers_and_following'):
+                candidate = os.path.join(folder, rel)
+                if os.path.isdir(candidate):
+                    return candidate
+
     return None
 
 def username_from_string(value):
@@ -106,70 +143,88 @@ def get_relationship_list(data):
                 return value
     return []
 
+def get_user_data_from_json(data):
+    """Extract a dictionary of usernames and timestamps from parsed JSON data."""
+    user_data = {}
+    for item in get_relationship_list(data):
+        for username, timestamp in extract_user_entries(item):
+            user_data[username] = timestamp
+    return user_data
+
 def get_user_data_from_file(file_path):
     """
     Reads a JSON file and extracts a dictionary of usernames and timestamps.
     """
-    user_data = {}
     try:
         with open(file_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-            data_list = get_relationship_list(data)
-
-            for item in data_list:
-                for username, timestamp in extract_user_entries(item):
-                    user_data[username] = timestamp
+            return get_user_data_from_json(json.load(f))
     except FileNotFoundError:
         print(f"Warning: File not found at {file_path}. Skipping.")
     except json.JSONDecodeError:
         print(f"Warning: Could not decode JSON from {file_path}. The file might be empty or corrupt.")
     except Exception as e:
         print(f"An unexpected error occurred with {file_path}: {e}")
-        
-    return user_data
+    return {}
+
+def load_export_data(source_path=None):
+    """Load following_data dict and followers set from a directory or .zip file."""
+    path = source_path or find_export_directory()
+    if not path or not os.path.exists(path):
+        raise FileNotFoundError(
+            "Could not find Instagram export data. "
+            "Place the instagram-*.zip in '..' (or this folder), or pass --export-dir."
+        )
+
+    following_data = {}
+    followers = set()
+
+    if os.path.isfile(path) and path.lower().endswith('.zip'):
+        with zipfile.ZipFile(path, 'r') as zf:
+            names = sorted(zf.namelist())
+            following_files = [n for n in names if re.search(r'(?:^|/)following[^/]*\.json$', n)]
+            follower_files = [n for n in names if re.search(r'(?:^|/)followers_[^/]*\.json$', n)]
+            if not following_files:
+                raise FileNotFoundError(f"No following*.json found in '{path}'.")
+            if not follower_files:
+                raise FileNotFoundError(f"No followers_*.json found in '{path}'.")
+            for name in following_files:
+                with zf.open(name) as f:
+                    following_data.update(get_user_data_from_json(json.load(f)))
+            for name in follower_files:
+                with zf.open(name) as f:
+                    followers.update(get_user_data_from_json(json.load(f)).keys())
+        return path, following_data, followers
+
+    if not os.path.isdir(path):
+        raise FileNotFoundError(f"Export path is not a directory or .zip file: '{path}'.")
+
+    following_files = sorted(glob.glob(os.path.join(path, 'following*.json')))
+    follower_files = sorted(glob.glob(os.path.join(path, 'followers_*.json')))
+    if not following_files:
+        raise FileNotFoundError(f"No following*.json found in '{path}'.")
+    if not follower_files:
+        raise FileNotFoundError(f"No followers_*.json found in '{path}'.")
+
+    for f in following_files:
+        following_data.update(get_user_data_from_file(f))
+    for f in follower_files:
+        followers.update(get_user_data_from_file(f).keys())
+
+    return path, following_data, followers
 
 def main():
     """
     Main function to find users you follow who don't follow you back.
     """
-    followers_and_following_path = find_export_directory()
-    if not followers_and_following_path:
-        print("Error: Could not find your Instagram export data.")
-        print("Place the export folder at one of these locations:")
-        for export_path in EXPORT_PATHS:
-            print(f"  - {export_path}/")
+    try:
+        export_source, following_data, followers = load_export_data()
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
         return
 
-    following_files = sorted(glob.glob(os.path.join(followers_and_following_path, 'following*.json')))
-    follower_files = sorted(glob.glob(os.path.join(followers_and_following_path, 'followers_*.json')))
-
-    if not following_files:
-        print(f"Error: No following file found in '{followers_and_following_path}'.")
-        print("Expected following.json or following_1.json.")
-        return
-
-    if not follower_files:
-        print(f"Error: No follower files found in '{followers_and_following_path}'.")
-        print("Expected followers_1.json, followers_2.json, etc.")
-        return
-
-    print(f"Using export directory: {followers_and_following_path}")
-    print(f"Found {len(follower_files)} follower file(s) to process.")
-
-    print("\nProcessing your 'following' list...")
-    following_data = {}
-    for following_file in following_files:
-        following_data.update(get_user_data_from_file(following_file))
-    if following_data:
-        print(f"Found {len(following_data)} accounts you are following.")
-
-    followers = set()
-    print("\nProcessing your 'followers' lists...")
-    for follower_file in follower_files:
-        followers.update(get_user_data_from_file(follower_file).keys())
-        
-    if followers:
-        print(f"Found a total of {len(followers)} followers.")
+    print(f"Using export source: {export_source}")
+    print(f"Found {len(following_data)} accounts you are following.")
+    print(f"Found a total of {len(followers)} followers.")
 
     if following_data and followers:
         not_following_back_usernames = following_data.keys() - followers

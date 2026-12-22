@@ -4,3 +4,4 @@ connections/
 unfollow_state.json
 .playwright-profile/
 __pycache__/
+.venv/
