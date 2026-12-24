@@ -68,7 +68,7 @@ For users who prefer a command-line interface, the original Python script is sti
 
 ### Auto-Unfollow Script (Mac / Desktop)
 
-Gradually unfollows your oldest non-followers in random batches of **24–51**, saving your cursor in `unfollow_state.json` so each run picks up where the last one stopped.
+Gradually unfollows your oldest non-followers in random batches of **31–59**, saving your cursor in `unfollow_state.json` so each run picks up where the last one stopped.
 
 ```bash
 # Preview the next batch first
@@ -78,7 +78,7 @@ uv run auto-unfollow.py --dry-run
 uv run auto-unfollow.py
 ```
 
-Useful flags: `--min-batch 24 --max-batch 51`, `--count 30`, `--no-continue-on-error`, `--reset`.
+Useful flags: `--min-batch 31 --max-batch 59`, `--count 30`, `--no-continue-on-error`, `--reset`.
 
 ---
 

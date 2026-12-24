@@ -18,8 +18,8 @@ from datetime import datetime, timezone
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-DEFAULT_MIN_BATCH = 24
-DEFAULT_MAX_BATCH = 51
+DEFAULT_MIN_BATCH = 31
+DEFAULT_MAX_BATCH = 59
 DEFAULT_MIN_DELAY = 1.5
 DEFAULT_MAX_DELAY = 3.5
 SKIPPED_MIN_DELAY = 0.8
@@ -223,8 +223,8 @@ def parse_args(argv=None):
     parser.add_argument("--export-dir", help="Path to followers_and_following directory.")
     parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help="Path to cursor state JSON.")
     parser.add_argument("--profile-dir", default=DEFAULT_PROFILE_DIR, help="Persistent browser profile dir.")
-    parser.add_argument("--min-batch", type=int, default=DEFAULT_MIN_BATCH, help="Min accounts per run (default: 24).")
-    parser.add_argument("--max-batch", type=int, default=DEFAULT_MAX_BATCH, help="Max accounts per run (default: 51).")
+    parser.add_argument("--min-batch", type=int, default=DEFAULT_MIN_BATCH, help="Min accounts per run (default: 31).")
+    parser.add_argument("--max-batch", type=int, default=DEFAULT_MAX_BATCH, help="Max accounts per run (default: 59).")
     parser.add_argument("--count", type=int, help="Exact number of accounts for this run (overrides random batch).")
     parser.add_argument("--min-delay", type=float, default=DEFAULT_MIN_DELAY, help="Min seconds between unfollows.")
     parser.add_argument("--max-delay", type=float, default=DEFAULT_MAX_DELAY, help="Max seconds between unfollows.")
